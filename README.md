@@ -3,8 +3,7 @@
 Prowl is an offensive framework for the Android inter-process communication attack
 surface. It runs on your workstation, talks to a device or emulator through adb, and
 drives `am` and `content` commands against the exported components of a target app.
-Treat it as a lean successor to Drozer for authorized red team and penetration testing
-work.
+It is built for authorized red team and penetration testing work.
 
 ## Why it exists
 
@@ -14,11 +13,11 @@ Exported components that trust their input are where privilege boundaries break:
 provider that concatenates SQL, a file provider that resolves `..`, an activity that
 hands a result back to the caller, a receiver that changes state on any broadcast.
 
-Drozer covered this ground well but depends on an agent APK on the device, a Python 2
-client, and a custom wire protocol. Prowl keeps the model and removes the moving parts.
-There is no agent. The orchestrator builds `am` and `content` invocations on demand,
-sends them over adb, streams logcat in real time, and ties every crash back to the
-input that produced it.
+Drozer covers this ground but depends on an agent APK on the device, a Python 2
+client, and a custom wire protocol. Prowl keeps the model without those parts. There
+is no agent. The orchestrator builds `am` and `content` invocations on demand, sends
+them over adb, streams logcat in real time, and ties every crash back to the input
+that produced it.
 
 ## What it does
 
@@ -41,6 +40,10 @@ input that produced it.
 
 ## Requirements
 
+Prowl runs on the operator machine. Linux, macOS, and Windows are all supported, since
+the only host dependencies are the Rust toolchain and the Android platform tools. The
+target is always Android, a physical device or an emulator.
+
 - Rust 1.85 or newer to build, then `cargo build --release`.
 - `adb` on `PATH`, or pass `--adb <path>`. Prowl selects the only connected device
   automatically, or takes `--serial`.
@@ -51,8 +54,6 @@ input that produced it.
 ## Install
 
 ```
-git clone https://github.com/prowl-rt/prowl
-cd prowl
 cargo build --release
 ./target/release/prowl --help
 ```
