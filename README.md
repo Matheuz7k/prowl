@@ -1,5 +1,7 @@
 # Prowl
 
+[![ci](https://github.com/Matheuz7k/prowl/actions/workflows/ci.yml/badge.svg)](https://github.com/Matheuz7k/prowl/actions/workflows/ci.yml)
+
 Prowl is an offensive framework for the Android inter-process communication attack
 surface. It runs on your workstation, talks to a device or emulator through adb, and
 drives `am` and `content` commands against the exported components of a target app.
