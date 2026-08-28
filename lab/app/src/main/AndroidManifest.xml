@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <permission
+        android:name="com.prowl.target.permission.PRIVATE"
+        android:protectionLevel="signature" />
+
+    <application
+        android:allowBackup="true"
+        android:label="prowl target"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".SecretActivity"
+            android:exported="true" />
+
+        <activity
+            android:name=".CrashActivity"
+            android:exported="true" />
+
+        <activity
+            android:name=".WebViewActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="prowl" android:host="open" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="lab.prowl.test" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".ExportedService"
+            android:exported="true" />
+
+        <receiver
+            android:name=".AdminReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.prowl.target.action.ADMIN" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".WipeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.prowl.target.action.RESET" />
+            </intent-filter>
+        </receiver>
+
+        <provider
+            android:name=".NotesProvider"
+            android:authorities="com.prowl.target.notes"
+            android:exported="true" />
+
+        <provider
+            android:name=".LabFileProvider"
+            android:authorities="com.prowl.target.files"
+            android:exported="true" />
+
+        <provider
+            android:name=".ConfigProvider"
+            android:authorities="com.prowl.target.config"
+            android:exported="true" />
+
+        <provider
+            android:name=".PrivateProvider"
+            android:authorities="com.prowl.target.private"
+            android:exported="true"
+            android:permission="com.prowl.target.permission.PRIVATE" />
+
+    </application>
+</manifest>
