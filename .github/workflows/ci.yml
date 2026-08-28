@@ -80,10 +80,10 @@ jobs:
           target: google_apis
           ram-size: 4096M
           disable-animations: true
-          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -camera-back none -camera-front none
           script: |
+            adb wait-for-device
             adb install -r lab/app/build/outputs/apk/debug/app-debug.apk
             adb shell am start -n com.prowl.target/.MainActivity
-            adb wait-for-device
-            sleep 4
+            sleep 5
             PROWL_E2E=1 cargo test --release --locked --test e2e -- --nocapture --test-threads 1
