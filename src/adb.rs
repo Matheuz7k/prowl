@@ -164,6 +164,43 @@ impl Adb {
         self.run(["shell", command])
     }
 
+    pub fn shell_batch(&self, groups: &[Vec<String>]) -> Result<Vec<String>> {
+        const DELIM: &str = "@@PROWLBREAK@@";
+        if groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut script = String::new();
+        for (index, group) in groups.iter().enumerate() {
+            if index > 0 {
+                script.push_str("; printf '\\n");
+                script.push_str(DELIM);
+                script.push_str("\\n'; ");
+            }
+            let command = group
+                .iter()
+                .map(|t| sh_quote(t))
+                .collect::<Vec<_>>()
+                .join(" ");
+            script.push_str(&command);
+            script.push_str(" 2>&1");
+        }
+        let output = self.run(["shell", script.as_str()])?;
+        let parts: Vec<String> = output
+            .stdout
+            .split(DELIM)
+            .map(|piece| piece.trim().to_string())
+            .collect();
+        if parts.len() == groups.len() {
+            Ok(parts)
+        } else {
+            Ok(groups
+                .iter()
+                .enumerate()
+                .map(|(i, _)| parts.get(i).cloned().unwrap_or_default())
+                .collect())
+        }
+    }
+
     pub fn shell_argv(&self, tokens: &[String]) -> Result<Output> {
         let refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
         self.shell(&refs)
