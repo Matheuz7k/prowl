@@ -79,6 +79,10 @@ pub fn harvest(logcat: &LogcatMonitor, mark: u64, package: &str) -> Harvest {
     }
 }
 
+pub fn settle_ms(ms: u64) {
+    std::thread::sleep(std::time::Duration::from_millis(ms));
+}
+
 fn tag_belongs(tag: &str, package: &str) -> bool {
     package
         .rsplit('.')

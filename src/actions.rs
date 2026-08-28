@@ -18,7 +18,10 @@ impl Extra {
     fn push_into(&self, tokens: &mut Vec<String>) {
         match self {
             Extra::Str(k, v) => tokens.extend(["--es".into(), k.clone(), v.clone()]),
-            Extra::Int(k, v) => tokens.extend(["--ei".into(), k.clone(), v.to_string()]),
+            Extra::Int(k, v) => {
+                let clamped = (*v).clamp(i64::from(i32::MIN), i64::from(i32::MAX));
+                tokens.extend(["--ei".into(), k.clone(), clamped.to_string()]);
+            }
             Extra::Long(k, v) => tokens.extend(["--el".into(), k.clone(), v.to_string()]),
             Extra::Bool(k, v) => tokens.extend(["--ez".into(), k.clone(), v.to_string()]),
             Extra::Float(k, v) => tokens.extend(["--ef".into(), k.clone(), format!("{v}")]),

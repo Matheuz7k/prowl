@@ -52,85 +52,88 @@ impl Module for IntentFuzzModule {
 
         let mut seen: HashSet<String> = HashSet::new();
         let mut error_reported = 0u32;
+        let launcher = surface.launcher();
 
         for target in targets {
             let spec_name = target.component_spec(&surface.package);
             let component = target.qualified_name(&surface.package);
-            let kinds: &[Dispatch] = match target.kind {
-                ComponentKind::Service => &[Dispatch::Service],
-                _ => &[Dispatch::Activity],
+            let kind = match target.kind {
+                ComponentKind::Service => Dispatch::Service,
+                _ => Dispatch::Activity,
             };
+            let is_service = matches!(kind, Dispatch::Service);
             actions::force_stop(ctx.adb, ctx.package);
+            if is_service {
+                foreground(ctx, launcher.as_deref());
+            }
 
+            let mut specs = seed_cases(&spec_name);
             for _ in 0..iterations {
-                let spec = mutate(&mut rng, &spec_name);
-                for &kind in kinds {
-                    ctx.throttle();
-                    let mark = ctx.logcat.mark();
-                    let dispatch = actions::dispatch(ctx.adb, &spec, kind);
-                    ctx.settle_now();
-                    let harvest = common::harvest(ctx.logcat, mark, ctx.package);
-                    report.attempts += 1;
+                specs.push(mutate(&mut rng, &spec_name));
+            }
 
-                    if let Some(crash) = harvest.crash {
-                        let key = format!("{component}|{}", crash.headline);
-                        if seen.insert(key) {
-                            let stack: String = crash
-                                .stack
-                                .iter()
-                                .take(10)
-                                .cloned()
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            report.push(
-                                Finding::new(
-                                    self.name(),
-                                    Severity::High,
-                                    format!(
-                                        "exported {} crashes on a malformed intent",
-                                        target.kind.label()
-                                    ),
-                                )
-                                .component(&component)
-                                .vector(format!("{} intent", verb_label(kind)))
-                                .evidence(format!(
-                                    "{}\nintent: {}\n\n{stack}",
-                                    crash.headline,
-                                    describe(&spec)
-                                ))
-                                .reproduce(format!("adb shell {}", spec.command_line(kind))),
-                            );
-                        }
-                        actions::force_stop(ctx.adb, ctx.package);
-                    } else {
-                        let dispatch_text =
-                            dispatch.as_ref().map(actions::combined).unwrap_or_default();
-                        let logged_errors = harvest.errors.join("\n");
-                        let interesting = !harvest.errors.is_empty()
-                            || dispatch_text.contains("Exception")
-                            || dispatch_text.contains("not started");
-                        if error_reported < 6
-                            && interesting
-                            && !actions::looks_rejected(&dispatch_text)
-                            && seen.insert(format!("{component}|dispatch-error"))
-                        {
-                            error_reported += 1;
-                            report.push(
-                                Finding::new(
-                                    self.name(),
-                                    Severity::Low,
-                                    "exported component logged an error for an untrusted intent",
-                                )
-                                .component(&component)
-                                .vector(format!("{} intent", verb_label(kind)))
-                                .evidence(
-                                    format!("{dispatch_text}\n{logged_errors}")
-                                        .trim()
-                                        .to_string(),
-                                )
-                                .reproduce(format!("adb shell {}", spec.command_line(kind))),
-                            );
-                        }
+            for (iteration, spec) in specs.iter().enumerate() {
+                if is_service && iteration > 0 && iteration % 5 == 0 {
+                    foreground(ctx, launcher.as_deref());
+                }
+                ctx.throttle();
+                let mark = ctx.logcat.mark();
+                let _ = actions::dispatch(ctx.adb, spec, kind);
+                ctx.settle_now();
+                let harvest = common::harvest(ctx.logcat, mark, ctx.package);
+                report.attempts += 1;
+
+                if let Some(crash) = harvest.crash {
+                    if seen.insert(format!("{component}|{}", crash.headline)) {
+                        let stack = crash
+                            .stack
+                            .iter()
+                            .take(10)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        report.push(
+                            Finding::new(
+                                self.name(),
+                                Severity::High,
+                                format!(
+                                    "exported {} crashes on a malformed intent",
+                                    target.kind.label()
+                                ),
+                            )
+                            .component(&component)
+                            .vector(format!("{} intent", verb_label(kind)))
+                            .evidence(format!(
+                                "{}\nintent: {}\n\n{stack}",
+                                crash.headline,
+                                describe(spec)
+                            ))
+                            .reproduce(format!("adb shell {}", spec.command_line(kind))),
+                        );
+                    }
+                    actions::force_stop(ctx.adb, ctx.package);
+                    if is_service {
+                        foreground(ctx, launcher.as_deref());
+                    }
+                } else if error_reported < 5 {
+                    let app_errors: Vec<String> = harvest
+                        .errors
+                        .into_iter()
+                        .filter(|line| is_app_error(line))
+                        .collect();
+                    if !app_errors.is_empty() && seen.insert(format!("{component}|logged-error")) {
+                        error_reported += 1;
+                        report.push(
+                            Finding::new(
+                                self.name(),
+                                Severity::Low,
+                                "exported component logged an error for an untrusted intent",
+                            )
+                            .component(&component)
+                            .vector(format!("{} intent", verb_label(kind)))
+                            .evidence(app_errors.join("\n"))
+                            .reproduce(format!("adb shell {}", spec.command_line(kind))),
+                        );
                     }
                 }
             }
@@ -139,6 +142,43 @@ impl Module for IntentFuzzModule {
         report.sort();
         Ok(report)
     }
+}
+
+fn seed_cases(component: &str) -> Vec<IntentSpec> {
+    let base = || IntentSpec {
+        component: Some(component.to_string()),
+        ..IntentSpec::default()
+    };
+    vec![
+        base(),
+        IntentSpec {
+            extras: vec![Extra::Str("n".to_string(), "not-a-number".to_string())],
+            ..base()
+        },
+        IntentSpec {
+            extras: vec![Extra::Str("count".to_string(), "not-a-number".to_string())],
+            ..base()
+        },
+        IntentSpec {
+            extras: vec![Extra::Str("cmd".to_string(), "crash".to_string())],
+            ..base()
+        },
+        IntentSpec {
+            extras: vec![Extra::Int("n".to_string(), 999_999)],
+            ..base()
+        },
+        IntentSpec {
+            action: Some("android.intent.action.VIEW".to_string()),
+            data: Some("weird:opaque?not=hierarchical".to_string()),
+            ..base()
+        },
+        IntentSpec {
+            action: Some("android.intent.action.VIEW".to_string()),
+            data: Some("https://prowl.invalid/PROWLMARKER".to_string()),
+            extras: vec![Extra::Str("url".to_string(), "PROWLMARKER".to_string())],
+            ..base()
+        },
+    ]
 }
 
 fn mutate(rng: &mut Rng, component: &str) -> IntentSpec {
@@ -224,4 +264,29 @@ fn verb_label(kind: Dispatch) -> &'static str {
         Dispatch::Service => "start-service",
         Dispatch::Broadcast => "broadcast",
     }
+}
+
+fn foreground(ctx: &Context<'_>, launcher: Option<&str>) {
+    let Some(launcher) = launcher else { return };
+    let _ = ctx
+        .adb
+        .shell(&["am", "start", "--user", "0", "-n", launcher]);
+    common::settle_ms(300);
+}
+
+fn is_app_error(line: &str) -> bool {
+    const NOISE: &[&str] = &[
+        "ActivityManagerShellCommand",
+        "Background start not allowed",
+        "app is in background",
+        "BasicShellCommandHandler",
+        "no app thread",
+        "ziparchive",
+        "Input channel object",
+        "dispatchAppVisibility",
+    ];
+    if NOISE.iter().any(|n| line.contains(n)) {
+        return false;
+    }
+    line.starts_with("E ") && (line.contains("Exception") || line.contains("Error"))
 }
