@@ -133,13 +133,18 @@ fn probe_activity(activity: &Component, package: &str, ctx: &Context<'_>, report
     report.attempts += 1;
     actions::force_stop(ctx.adb, package);
 
+    let leaf = component.rsplit('.').next().unwrap_or(&component);
     let logtext = harvest
         .lines
         .iter()
+        .filter(|l| l.tag == leaf || l.message.contains("PROWL{"))
         .map(|l| l.message.clone())
         .collect::<Vec<_>>()
         .join("\n");
-    let hits = classify(&logtext);
+    let mut hits = common::canary_tokens(&logtext);
+    hits.extend(common::secret_hits(&logtext));
+    hits.sort();
+    hits.dedup();
     let returns_result = logtext.contains("setResult")
         || logtext.contains("RESULT_OK")
         || logtext.contains("resultCode")

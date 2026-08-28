@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::actions::{self, Dispatch, IntentSpec};
 use crate::error::Result;
 use crate::module::{Context, Module, Phase};
@@ -33,11 +35,13 @@ impl Module for DeeplinkModule {
             .into_iter()
             .filter(|l| l.reachable)
             .collect();
-
         if links.is_empty() {
             report.note("no reachable browsable deeplink in the current surface");
             return Ok(report);
         }
+
+        let mut carriers: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        let mut crash_seen: BTreeMap<String, String> = BTreeMap::new();
 
         for link in &links {
             report.push(
@@ -52,15 +56,18 @@ impl Module for DeeplinkModule {
                     ))
                     .reproduce(format!(
                         "adb shell am start -a android.intent.action.VIEW -d \"{}\"",
-                        sample_uri(link)
+                        probe_uris(link)
+                            .first()
+                            .map_or_else(String::new, |(_, u)| u.clone())
                     )),
             );
 
-            for uri in candidate_uris(link) {
+            let spec_name = link.component_spec(&surface.package);
+            for (class, uri) in probe_uris(link) {
                 ctx.throttle();
                 let mark = ctx.logcat.mark();
                 let spec = IntentSpec {
-                    component: Some(link.component_spec(&surface.package)),
+                    component: Some(spec_name.clone()),
                     action: Some("android.intent.action.VIEW".to_string()),
                     data: Some(uri.clone()),
                     categories: vec![
@@ -75,44 +82,60 @@ impl Module for DeeplinkModule {
                 report.attempts += 1;
 
                 if let Some(crash) = harvest.crash {
-                    report.push(
-                        Finding::new(self.name(), Severity::High, "deeplink crashes the target")
-                            .component(&link.component)
-                            .vector("intent VIEW")
-                            .evidence(format!("{}\nuri: {uri}", crash.headline))
-                            .reproduce(format!(
-                                "adb shell am start -a android.intent.action.VIEW -d \"{uri}\""
-                            )),
-                    );
+                    crash_seen
+                        .entry(format!("{}|{}", link.component, crash.headline))
+                        .or_insert_with(|| format!("{}\nuri: {uri}", crash.headline));
                     actions::force_stop(ctx.adb, ctx.package);
                     continue;
                 }
 
                 if harvest.reflects(MARKER) {
-                    let evidence = harvest.matching(MARKER).join("\n");
-                    report.push(
-                        Finding::new(
-                            self.name(),
-                            Severity::High,
-                            "deeplink loads attacker-controlled data",
-                        )
-                        .component(&link.component)
-                        .vector("intent VIEW")
-                        .evidence(format!(
-                            "the crafted value reached the component and surfaced in logcat\nuri: {uri}\n{evidence}"
-                        ))
-                        .reproduce(format!(
-                            "adb shell am start -a android.intent.action.VIEW -d \"{uri}\""
-                        )),
-                    );
+                    carriers
+                        .entry(link.component.clone())
+                        .or_default()
+                        .push((class.to_string(), uri.clone()));
                 }
             }
         }
 
+        for (key, evidence) in crash_seen {
+            let component = key.split('|').next().unwrap_or(&key).to_string();
+            report.push(
+                Finding::new(self.name(), Severity::High, "deeplink crashes the target")
+                    .component(component)
+                    .vector("intent VIEW")
+                    .evidence(evidence),
+            );
+        }
+
+        for (component, ways) in carriers {
+            let listing = ways
+                .iter()
+                .map(|(class, uri)| format!("  {class}: {uri}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let first = ways
+                .first()
+                .map_or_else(String::new, |(_, uri)| uri.clone());
+            report.push(
+                Finding::new(
+                    self.name(),
+                    Severity::High,
+                    "deeplink carries attacker-controlled data into the app",
+                )
+                .component(&component)
+                .vector("intent VIEW")
+                .evidence(format!(
+                    "the marker reached {component} and surfaced in logcat through {} vector(s):\n{listing}",
+                    ways.len()
+                ))
+                .reproduce(format!(
+                    "adb shell am start -a android.intent.action.VIEW -d \"{first}\""
+                )),
+            );
+        }
+
         report.sort();
-        report.findings.dedup_by(|a, b| {
-            a.title == b.title && a.component == b.component && a.evidence == b.evidence
-        });
         Ok(report)
     }
 }
@@ -138,44 +161,40 @@ fn base_uri(link: &Deeplink) -> String {
     }
 }
 
-fn sample_uri(link: &Deeplink) -> String {
-    let path = link.path.clone().unwrap_or_else(|| "/".to_string());
-    format!(
-        "{}{}?url=https://prowl.invalid/{MARKER}",
-        base_uri(link),
-        normalise(&path)
-    )
-}
-
-fn candidate_uris(link: &Deeplink) -> Vec<String> {
+fn probe_uris(link: &Deeplink) -> Vec<(&'static str, String)> {
     let base = base_uri(link);
-    let paths: Vec<String> = match &link.path {
-        Some(path) => vec![normalise(path)],
-        None => vec![String::new(), "/".to_string(), format!("/{MARKER}")],
-    };
-    let queries = [
-        String::new(),
-        format!("?url=https://prowl.invalid/{MARKER}"),
-        format!("?next=https://prowl.invalid/{MARKER}"),
-        format!("?redirect=https://prowl.invalid/{MARKER}"),
-        format!("?url=file:///data/data/{MARKER}"),
-        format!("?url=javascript:location='https://prowl.invalid/{MARKER}'"),
-        format!("?{MARKER}=1&url=https://prowl.invalid/{MARKER}"),
-    ];
-    let mut out = Vec::new();
-    for path in &paths {
-        for query in &queries {
-            out.push(format!("{base}{path}{query}"));
-        }
-    }
-    out.push(format!("{}://prowl.invalid/{MARKER}", link.scheme));
-    out
-}
-
-fn normalise(path: &str) -> String {
-    if path.is_empty() || path.starts_with('/') {
-        path.to_string()
-    } else {
-        format!("/{path}")
-    }
+    let path = link
+        .path
+        .clone()
+        .map(|p| {
+            if p.starts_with('/') {
+                p
+            } else {
+                format!("/{p}")
+            }
+        })
+        .unwrap_or_default();
+    vec![
+        (
+            "url query param",
+            format!("{base}{path}?url=https://prowl.invalid/{MARKER}"),
+        ),
+        (
+            "redirect query param",
+            format!("{base}{path}?redirect=https://prowl.invalid/{MARKER}"),
+        ),
+        (
+            "file scheme",
+            format!("{base}{path}?url=file:///data/data/{MARKER}"),
+        ),
+        (
+            "javascript scheme",
+            format!("{base}{path}?url=javascript:location='{MARKER}'"),
+        ),
+        ("path segment", format!("{base}/{MARKER}")),
+        (
+            "unvalidated host",
+            format!("{}://prowl.invalid/{MARKER}", link.scheme),
+        ),
+    ]
 }

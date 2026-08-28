@@ -102,9 +102,9 @@ impl Module for BroadcastModule {
                             .component(&component)
                             .vector("am broadcast")
                             .evidence(format!(
-                                "action: {action}\nprovider state changed after the broadcast\n--- before ---\n{}\n--- after ---\n{}",
-                                clip(&before),
-                                clip(&after)
+                                "action: {}\nprovider state observed through prowl changed after the broadcast:\n{}",
+                                if action.is_empty() { "(none)" } else { action },
+                                diff_lines(&before, &after)
                             ))
                             .reproduce(format!("adb shell {}", spec.command_line(Dispatch::Broadcast))),
                         );
@@ -188,6 +188,23 @@ fn snapshot(adb: &Adb, surface: &Surface) -> String {
     parts.join("\n")
 }
 
-fn clip(text: &str) -> String {
-    text.chars().take(600).collect()
+fn diff_lines(before: &str, after: &str) -> String {
+    let before_lines: Vec<&str> = before.lines().collect();
+    let after_lines: Vec<&str> = after.lines().collect();
+    let mut out = Vec::new();
+    for line in &before_lines {
+        if !after_lines.contains(line) {
+            out.push(format!("  - {line}"));
+        }
+    }
+    for line in &after_lines {
+        if !before_lines.contains(line) {
+            out.push(format!("  + {line}"));
+        }
+    }
+    if out.is_empty() {
+        "  (row order changed)".to_string()
+    } else {
+        out.join("\n")
+    }
 }
