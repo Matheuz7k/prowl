@@ -111,10 +111,6 @@ impl Component {
     pub fn component_spec(&self, package: &str) -> String {
         format!("{package}/{}", self.qualified_name(package))
     }
-
-    pub fn has_explicit_export(&self) -> bool {
-        self.exported
-    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -147,6 +143,21 @@ impl Surface {
         self.components
             .iter()
             .filter(move |c| c.reachable && c.kind == kind)
+    }
+
+    pub fn launcher(&self) -> Option<String> {
+        self.components
+            .iter()
+            .find(|c| {
+                c.kind == ComponentKind::Activity
+                    && c.filters.iter().any(|f| {
+                        f.actions.iter().any(|a| a == "android.intent.action.MAIN")
+                            && f.categories
+                                .iter()
+                                .any(|cat| cat == "android.intent.category.LAUNCHER")
+                    })
+            })
+            .map(|c| c.component_spec(&self.package))
     }
 
     pub fn deeplinks(&self) -> Vec<Deeplink> {
@@ -561,34 +572,41 @@ enum Value {
 
 fn parse_attr(rest: &str) -> (String, Value) {
     let Some(eq) = rest.find('=') else {
-        let name = local_name(rest.trim());
-        return (name, Value::Other(String::new()));
+        return (local_name(rest.trim()), Value::Other(String::new()));
     };
-    let (left, right) = rest.split_at(eq);
-    let right = &right[1..];
-    let name = local_name(left.trim());
+    let name = local_name(rest[..eq].trim());
+    let raw = rest[eq + 1..].trim();
 
-    if let Some(start) = right.find('"') {
-        if let Some(end_rel) = right[start + 1..].find('"') {
-            let literal = &right[start + 1..start + 1 + end_rel];
-            return (name, Value::Str(literal.to_string()));
+    if let Some(stripped) = raw.strip_prefix('"') {
+        if let Some(end) = stripped.find('"') {
+            return (name, Value::Str(stripped[..end].to_string()));
         }
     }
 
-    if let Some(after) = right.strip_prefix("(type ") {
+    if let Some(after) = raw.strip_prefix("(type ") {
         if let Some(close) = after.find(')') {
             let type_hex = after[..close].trim();
             let payload = after[close + 1..].trim();
-            let numeric = parse_hex(payload);
             return match type_hex {
-                "0x12" => (name, Value::Bool(numeric.is_some_and(|n| n != 0))),
-                "0x10" | "0x11" => (name, Value::Int(numeric.unwrap_or(0))),
+                "0x12" => (
+                    name,
+                    Value::Bool(parse_int_token(payload).is_some_and(|n| n != 0)),
+                ),
+                "0x10" | "0x11" => (name, Value::Int(parse_int_token(payload).unwrap_or(0))),
                 _ => (name, Value::Other(payload.to_string())),
             };
         }
     }
 
-    (name, Value::Other(right.trim().to_string()))
+    let value = match raw {
+        "true" => Value::Bool(true),
+        "false" => Value::Bool(false),
+        _ => match parse_int_token(raw) {
+            Some(n) => Value::Int(n),
+            None => Value::Other(raw.to_string()),
+        },
+    };
+    (name, value)
 }
 
 fn local_name(token: &str) -> String {
@@ -600,14 +618,17 @@ fn local_name(token: &str) -> String {
         .to_string()
 }
 
-fn parse_hex(token: &str) -> Option<i64> {
+fn parse_int_token(token: &str) -> Option<i64> {
     let cleaned = token.trim();
-    let hex = cleaned
+    if let Some(hex) = cleaned
         .strip_prefix("0x")
-        .or_else(|| cleaned.strip_prefix("0X"))?;
-    i64::from_str_radix(hex, 16)
-        .ok()
-        .or_else(|| u64::from_str_radix(hex, 16).ok().map(|v| v as i64))
+        .or_else(|| cleaned.strip_prefix("0X"))
+    {
+        return i64::from_str_radix(hex, 16)
+            .ok()
+            .or_else(|| u64::from_str_radix(hex, 16).ok().map(|v| v as i64));
+    }
+    cleaned.parse::<i64>().ok()
 }
 
 fn decode_protection(bits: i64) -> String {
@@ -627,46 +648,57 @@ mod tests {
     use super::{parse_xmltree, ComponentKind};
     use std::collections::HashMap;
 
+    const NS: &str = "http://schemas.android.com/apk/res/android";
+
     const DUMP: &str = r#"N: android=http://schemas.android.com/apk/res/android (line=2)
   E: manifest (line=2)
+    A: NS:versionCode(0x0101021b)=1
     A: package="com.prowl.target" (Raw: "com.prowl.target")
-    E: permission (line=6)
-      A: android:name(0x01010003)="com.prowl.target.permission.PRIVATE" (Raw: "com.prowl.target.permission.PRIVATE")
-      A: android:protectionLevel(0x01010040)=(type 0x10)0x2
-    E: application (line=10)
-      E: activity (line=12)
-        A: android:name(0x01010003)="com.prowl.target.SecretActivity" (Raw: "com.prowl.target.SecretActivity")
-        A: android:exported(0x01010010)=(type 0x12)0xffffffff
-      E: activity (line=16)
-        A: android:name(0x01010003)="com.prowl.target.WebViewActivity" (Raw: "com.prowl.target.WebViewActivity")
-        A: android:exported(0x01010010)=(type 0x12)0xffffffff
-        E: intent-filter (line=20)
-          E: action (line=21)
-            A: android:name(0x01010003)="android.intent.action.VIEW" (Raw: "android.intent.action.VIEW")
-          E: category (line=22)
-            A: android:name(0x01010003)="android.intent.category.BROWSABLE" (Raw: "android.intent.category.BROWSABLE")
-          E: category (line=23)
-            A: android:name(0x01010003)="android.intent.category.DEFAULT" (Raw: "android.intent.category.DEFAULT")
-          E: data (line=24)
-            A: android:scheme(0x01010027)="prowl" (Raw: "prowl")
-            A: android:host(0x01010028)="open" (Raw: "open")
-      E: provider (line=30)
-        A: android:name(0x01010003)="com.prowl.target.NotesProvider" (Raw: "com.prowl.target.NotesProvider")
-        A: android:authorities(0x01010018)="com.prowl.target.notes" (Raw: "com.prowl.target.notes")
-        A: android:exported(0x01010010)=(type 0x12)0xffffffff
-      E: provider (line=36)
-        A: android:name(0x01010003)="com.prowl.target.PrivateProvider" (Raw: "com.prowl.target.PrivateProvider")
-        A: android:authorities(0x01010018)="com.prowl.target.private" (Raw: "com.prowl.target.private")
-        A: android:exported(0x01010010)=(type 0x12)0xffffffff
-        A: android:permission(0x01010006)="com.prowl.target.permission.PRIVATE" (Raw: "com.prowl.target.permission.PRIVATE")
-      E: service (line=42)
-        A: android:name(0x01010003)="com.prowl.target.ExportedService" (Raw: "com.prowl.target.ExportedService")
-        A: android:exported(0x01010010)=(type 0x12)0x0
+    A: platformBuildVersionCode=35
+      E: uses-permission (line=11)
+        A: NS:name(0x01010003)="android.permission.INTERNET" (Raw: "android.permission.INTERNET")
+      E: permission (line=13)
+        A: NS:name(0x01010003)="com.prowl.target.permission.PRIVATE" (Raw: "com.prowl.target.permission.PRIVATE")
+        A: NS:protectionLevel(0x01010009)=0x00000002
+      E: application (line=17)
+        A: NS:debuggable(0x0101000f)=true
+          E: activity (line=24)
+            A: NS:name(0x01010003)="com.prowl.target.SecretActivity" (Raw: "com.prowl.target.SecretActivity")
+            A: NS:exported(0x01010010)=true
+          E: activity (line=39)
+            A: NS:name(0x01010003)="com.prowl.target.WebViewActivity" (Raw: "com.prowl.target.WebViewActivity")
+            A: NS:exported(0x01010010)=true
+              E: intent-filter (line=42)
+                  E: action (line=43)
+                    A: NS:name(0x01010003)="android.intent.action.VIEW" (Raw: "android.intent.action.VIEW")
+                  E: category (line=45)
+                    A: NS:name(0x01010003)="android.intent.category.DEFAULT" (Raw: "android.intent.category.DEFAULT")
+                  E: category (line=46)
+                    A: NS:name(0x01010003)="android.intent.category.BROWSABLE" (Raw: "android.intent.category.BROWSABLE")
+                  E: data (line=48)
+                    A: NS:scheme(0x01010027)="prowl" (Raw: "prowl")
+                    A: NS:host(0x01010028)="open" (Raw: "open")
+          E: service (line=62)
+            A: NS:name(0x01010003)="com.prowl.target.ExportedService" (Raw: "com.prowl.target.ExportedService")
+            A: NS:exported(0x01010010)=false
+          E: provider (line=78)
+            A: NS:name(0x01010003)="com.prowl.target.NotesProvider" (Raw: "com.prowl.target.NotesProvider")
+            A: NS:authorities(0x01010018)="com.prowl.target.notes" (Raw: "com.prowl.target.notes")
+            A: NS:exported(0x01010010)=true
+          E: provider (line=92)
+            A: NS:name(0x01010003)="com.prowl.target.PrivateProvider" (Raw: "com.prowl.target.PrivateProvider")
+            A: NS:permission(0x01010006)="com.prowl.target.permission.PRIVATE" (Raw: "com.prowl.target.permission.PRIVATE")
+            A: NS:authorities(0x01010018)="com.prowl.target.private" (Raw: "com.prowl.target.private")
+            A: NS:exported(0x01010010)=true
 "#;
+
+    fn dump() -> String {
+        DUMP.replace("NS:", &format!("{NS}:"))
+    }
 
     #[test]
     fn extracts_components() {
-        let surface = parse_xmltree("com.prowl.target", DUMP);
+        let surface = parse_xmltree("com.prowl.target", &dump());
         assert_eq!(surface.package, "com.prowl.target");
         assert_eq!(surface.components.len(), 5);
         assert_eq!(surface.declared_permissions.len(), 1);
@@ -689,7 +721,7 @@ mod tests {
 
     #[test]
     fn reachability_respects_permissions() {
-        let mut surface = parse_xmltree("com.prowl.target", DUMP);
+        let mut surface = parse_xmltree("com.prowl.target", &dump());
         surface.finalize(&HashMap::new());
 
         let notes = surface
@@ -716,12 +748,32 @@ mod tests {
 
     #[test]
     fn deeplinks_are_derived() {
-        let mut surface = parse_xmltree("com.prowl.target", DUMP);
+        let mut surface = parse_xmltree("com.prowl.target", &dump());
         surface.finalize(&HashMap::new());
         let links = surface.deeplinks();
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].scheme, "prowl");
         assert_eq!(links[0].host.as_deref(), Some("open"));
         assert!(links[0].reachable);
+    }
+
+    #[test]
+    fn parses_the_legacy_typed_attribute_form() {
+        let legacy = r#"N: android=http://schemas.android.com/apk/res/android
+  E: manifest
+    A: package="com.legacy.app" (Raw: "com.legacy.app")
+    E: application
+      E: activity
+        A: android:name(0x01010003)="com.legacy.app.Exported" (Raw: "com.legacy.app.Exported")
+        A: android:exported(0x01010010)=(type 0x12)0xffffffff
+      E: activity
+        A: android:name(0x01010003)="com.legacy.app.Internal" (Raw: "com.legacy.app.Internal")
+        A: android:exported(0x01010010)=(type 0x12)0x0
+"#;
+        let mut surface = parse_xmltree("com.legacy.app", legacy);
+        surface.finalize(&HashMap::new());
+        assert_eq!(surface.components.len(), 2);
+        assert!(surface.components[0].exported);
+        assert!(!surface.components[1].exported);
     }
 }
