@@ -1,0 +1,14 @@
+/target
+**/*.rs.bk
+
+lab/.gradle/
+lab/build/
+lab/app/build/
+lab/local.properties
+lab/captures/
+*.apk
+*.iml
+.idea/
+
+prowl-session*.json
+/scratch/
